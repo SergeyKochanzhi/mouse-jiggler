@@ -12,6 +12,35 @@ class POINT(ctypes.Structure):
 
 
 user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+
+INPUT_MOUSE = 0
+MOUSEEVENTF_MOVE = 0x0001
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("union", _INPUTUNION),
+    ]
 
 
 def get_cursor_pos() -> tuple[int, int]:
@@ -21,9 +50,39 @@ def get_cursor_pos() -> tuple[int, int]:
     return point.x, point.y
 
 
-def set_cursor_pos(x: int, y: int) -> None:
-    if not user32.SetCursorPos(x, y):
-        raise OSError(f"Не удалось переместить курсор в ({x}, {y})")
+def send_relative_mouse_move(dx: int, dy: int) -> None:
+    """SendInput registers as real user activity; SetCursorPos often does not."""
+    extra = ctypes.c_ulong(0)
+    mouse_input = MOUSEINPUT(
+        dx=dx,
+        dy=dy,
+        mouseData=0,
+        dwFlags=MOUSEEVENTF_MOVE,
+        time=0,
+        dwExtraInfo=ctypes.pointer(extra),
+    )
+    inp = INPUT(type=INPUT_MOUSE, union=_INPUTUNION(mi=mouse_input))
+    sent = user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    if sent != 1:
+        raise OSError("SendInput не удалось отправить движение мыши")
+
+
+def prevent_sleep() -> None:
+    """Keep display and system awake while the script is running."""
+    kernel32.SetThreadExecutionState(
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    )
+
+
+def sleep_with_keepalive(seconds: int) -> None:
+    """Sleep in short chunks while refreshing the keep-awake state."""
+    end = time.monotonic() + seconds
+    while True:
+        prevent_sleep()
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(30, remaining))
 
 
 def get_screen_size() -> tuple[int, int]:
@@ -67,16 +126,34 @@ def build_path(start_x: int, start_y: int, screen_w: int, screen_h: int) -> list
     return points
 
 
+def move_to_point(current_x: int, current_y: int, target_x: int, target_y: int) -> tuple[int, int]:
+    dx = target_x - current_x
+    dy = target_y - current_y
+    while dx != 0 or dy != 0:
+        step_x = max(-120, min(120, dx))
+        step_y = max(-120, min(120, dy))
+        send_relative_mouse_move(step_x, step_y)
+        dx -= step_x
+        dy -= step_y
+        current_x += step_x
+        current_y += step_y
+        time.sleep(0.02)
+    return current_x, current_y
+
+
 def jiggle_mouse() -> None:
+    prevent_sleep()
     start_x, start_y = get_cursor_pos()
     screen_w, screen_h = get_screen_size()
     path = build_path(start_x, start_y, screen_w, screen_h)
 
+    current_x, current_y = start_x, start_y
     for x, y in path[1:]:
-        set_cursor_pos(x, y)
-        time.sleep(0.05)
+        current_x, current_y = move_to_point(current_x, current_y, x, y)
+        time.sleep(0.03)
 
-    set_cursor_pos(start_x, start_y)
+    if (current_x, current_y) != (start_x, start_y):
+        move_to_point(current_x, current_y, start_x, start_y)
 
 
 def log(message: str) -> None:
@@ -92,8 +169,8 @@ def parse_args() -> argparse.Namespace:
         "-i",
         "--interval",
         type=int,
-        default=120,
-        help="Интервал между движениями в секундах (по умолчанию: 120)",
+        default=60,
+        help="Интервал между движениями в секундах (по умолчанию: 60)",
     )
     parser.add_argument(
         "--once",
@@ -118,6 +195,8 @@ def main() -> int:
 
     log("Mouse jiggler запущен. Остановка: Ctrl+C")
     log(f"Интервал: {args.interval} сек.")
+    prevent_sleep()
+    log("Режим «не гасить экран» включён")
 
     try:
         while True:
@@ -127,7 +206,7 @@ def main() -> int:
             if args.once:
                 break
 
-            time.sleep(args.interval)
+            sleep_with_keepalive(args.interval)
     except KeyboardInterrupt:
         log("Остановлено пользователем")
         return 0
