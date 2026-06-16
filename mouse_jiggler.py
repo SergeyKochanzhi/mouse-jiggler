@@ -141,6 +141,13 @@ def move_to_point(current_x: int, current_y: int, target_x: int, target_y: int) 
     return current_x, current_y
 
 
+def nudge_mouse() -> None:
+    """Minimal movement when the full path cannot be completed."""
+    send_relative_mouse_move(1, 0)
+    time.sleep(0.05)
+    send_relative_mouse_move(-1, 0)
+
+
 def jiggle_mouse() -> None:
     prevent_sleep()
     start_x, start_y = get_cursor_pos()
@@ -200,8 +207,19 @@ def main() -> int:
 
     try:
         while True:
-            jiggle_mouse()
-            log("Курсор сдвинут")
+            try:
+                jiggle_mouse()
+                log("Курсор сдвинут")
+            except OSError as exc:
+                log(f"Ошибка движения мыши: {exc}. Пробую минимальный сдвиг...")
+                try:
+                    prevent_sleep()
+                    nudge_mouse()
+                    log("Минимальный сдвиг выполнен")
+                except OSError as retry_exc:
+                    log(f"Минимальный сдвиг не удался: {retry_exc}. Продолжаю работу...")
+            except Exception as exc:
+                log(f"Неожиданная ошибка: {exc}. Продолжаю работу...")
 
             if args.once:
                 break
